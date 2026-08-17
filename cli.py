@@ -132,6 +132,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Generate MoneyPrinterTurbo videos without the WebUI.\n\n"
             "Provider settings and credentials are read from config.toml.\n"
             "Default full-video generation requires a configured LLM and Pexels API key.\n"
+            "A prepared --video-script plus --video-source local stills or clips needs no API keys.\n"
             "The default Edge TTS voice requires no API key."
         ),
         epilog="""
@@ -143,6 +144,11 @@ Examples:
   absolute paths are also accepted:
     uv run python cli.py --video-subject "How AI is changing everyday life" \\
       --video-source local --video-materials "./1.mp4,./2.mp4"
+
+  Generate from a directory of still images without LLM or stock-footage keys:
+    uv run python cli.py --video-subject "When the city wakes" \\
+      --video-script "Your complete script" --video-source local \\
+      --video-materials "./stills" --video-concat-mode sequential
 
   Generate with a prepared script and no voiceover:
     uv run python cli.py --video-script "Your complete script" \\
@@ -220,9 +226,11 @@ Output and exit status:
         default="",
         metavar="PATH[,PATH...]",
         help=(
-            "comma-separated local image/video paths for --video-source local; relative "
-            "paths use the current working directory, then storage/local_videos as a "
-            "compatibility fallback; absolute paths are accepted"
+            "comma-separated local image/video paths or directories for "
+            "--video-source local; directories expand to supported media files "
+            "in sorted filename order; relative paths use the current working "
+            "directory, then storage/local_videos as a compatibility fallback; "
+            "absolute paths are accepted"
         ),
     )
     material_group.add_argument(
@@ -572,15 +580,14 @@ def build_video_params(args: argparse.Namespace) -> VideoParams:
     return VideoParams(**params_kwargs)
 
 
-def _resolve_cli_file(
+def _resolve_cli_path(
     raw_path: str,
     *,
     description: str,
     fallback_dir: str | None = None,
 ) -> str:
     """
-    将 CLI 文件参数按当前工作目录解析为绝对路径，
-    并在任务开始前确认存在。
+    将 CLI 路径按当前工作目录解析为绝对路径，并确认文件或目录存在。
 
     本地素材旧版本始终相对 ``storage/local_videos`` 解析。为兼容已有脚本，
     当前目录找不到相对路径时允许回退该目录；绝对路径始终按用户输入
@@ -596,12 +603,49 @@ def _resolve_cli_file(
         else os.path.join(os.getcwd(), expanded_path)
     )
     resolved_path = os.path.realpath(candidate)
-    if not os.path.isfile(resolved_path) and fallback_dir and not os.path.isabs(expanded_path):
+    if (
+        not os.path.exists(resolved_path)
+        and fallback_dir
+        and not os.path.isabs(expanded_path)
+    ):
         resolved_path = os.path.realpath(os.path.join(fallback_dir, expanded_path))
 
+    if not os.path.exists(resolved_path):
+        raise ValueError(f"{description} file does not exist: {raw_path}")
+    return resolved_path
+
+
+def _resolve_cli_file(
+    raw_path: str,
+    *,
+    description: str,
+    fallback_dir: str | None = None,
+) -> str:
+    """解析 CLI 文件参数，目录会被拒绝。"""
+    resolved_path = _resolve_cli_path(
+        raw_path,
+        description=description,
+        fallback_dir=fallback_dir,
+    )
     if not os.path.isfile(resolved_path):
         raise ValueError(f"{description} file does not exist: {raw_path}")
     return resolved_path
+
+
+def _media_files_in_directory(directory: str, extensions: set[str]) -> list[str]:
+    """Return supported media files in a directory, sorted by filename."""
+    files: list[str] = []
+    for name in sorted(os.listdir(directory)):
+        if name.startswith("."):
+            continue
+        path = os.path.join(directory, name)
+        if os.path.isfile(path) and os.path.splitext(name)[1].lower() in extensions:
+            files.append(os.path.realpath(path))
+    if not files:
+        raise ValueError(
+            f"no supported image or video files found in directory: {directory}"
+        )
+    return files
 
 
 def _path_is_within_directory(file_path: str, directory: str) -> bool:
@@ -716,9 +760,30 @@ def prepare_cli_files(params: VideoParams, stop_at: str) -> None:
     if params.video_source != "local" or stop_at not in {"materials", "video"}:
         return
 
+    from app.models.schema import MaterialInfo
+
     local_videos_dir = utils.storage_dir("local_videos", create=True)
-    resolved_materials: list[tuple[MaterialInfo, str, str]] = []
+    expanded_materials: list[MaterialInfo] = []
     for material in params.video_materials or []:
+        source_path = _resolve_cli_path(
+            material.url,
+            description="local material",
+            fallback_dir=local_videos_dir,
+        )
+        if os.path.isdir(source_path):
+            for file_path in _media_files_in_directory(
+                source_path, local_material_extensions
+            ):
+                expanded_materials.append(
+                    MaterialInfo(provider="local", url=file_path, duration=0)
+                )
+        else:
+            material.url = source_path
+            expanded_materials.append(material)
+    params.video_materials = expanded_materials
+
+    resolved_materials: list[tuple[MaterialInfo, str, str]] = []
+    for material in params.video_materials:
         source_path = _resolve_cli_file(
             material.url,
             description="local material",

@@ -79,8 +79,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=Path,
-        default=DEFAULT_ROOT,
-        help=f"MoneyPrinterTurbo installation directory (default: {DEFAULT_ROOT})",
+        default=None,
+        help=(
+            "MoneyPrinterTurbo installation directory "
+            "(default: the checkout that contains this helper, otherwise "
+            f"{DEFAULT_ROOT})"
+        ),
     )
     parser.add_argument(
         "cli_args",
@@ -91,9 +95,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args.subject = args.subject.strip()
     if not args.subject:
         parser.error("--subject cannot be empty")
+    if args.root is None:
+        args.root = detect_project_root()
     if args.cli_args and args.cli_args[0] == "--":
         args.cli_args = args.cli_args[1:]
     return args
+
+
+def detect_project_root(script_path: Path | None = None) -> Path:
+    """Reuse the current checkout when this helper already lives inside it."""
+    script_file = (script_path or Path(__file__)).resolve()
+    for candidate in script_file.parents:
+        if (candidate / "cli.py").is_file() and (
+            candidate / "config.example.toml"
+        ).is_file():
+            return candidate
+    return DEFAULT_ROOT
 
 
 def _safe_extract(archive: zipfile.ZipFile, destination: Path) -> None:
@@ -289,16 +306,36 @@ def has_cli_option(cli_args: list[str], option: str) -> bool:
     return any(item == option or item.startswith(f"{option}=") for item in cli_args)
 
 
+def cli_option_value(cli_args: list[str], option: str) -> str:
+    """Return the value of a forwarded CLI option, ignoring empty placeholders."""
+    for index, item in enumerate(cli_args):
+        if item == option:
+            if index + 1 >= len(cli_args):
+                return ""
+            next_item = cli_args[index + 1]
+            if next_item.startswith("-"):
+                return ""
+            return next_item.strip()
+        if item.startswith(f"{option}="):
+            return item.split("=", 1)[1].strip()
+    return ""
+
+
 def missing_config(config_path: Path, cli_args: list[str]) -> tuple[str, list[str]]:
     """Return the active provider and only the fields required by this run."""
     text = config_path.read_text(encoding="utf-8")
     provider = _plain_config_value(text, "llm_provider") or "moonshot"
     missing: list[str] = []
-    if provider not in KEYLESS_LLM_PROVIDERS and not _has_configured_value(
-        _plain_config_value(text, f"{provider}_api_key")
+    has_prepared_script = bool(cli_option_value(cli_args, "--video-script"))
+    if (
+        not has_prepared_script
+        and provider not in KEYLESS_LLM_PROVIDERS
+        and not _has_configured_value(
+            _plain_config_value(text, f"{provider}_api_key")
+        )
     ):
         missing.append(f"{provider}_api_key")
-    if provider == CUSTOM_OPENAI_PROVIDER:
+    if not has_prepared_script and provider == CUSTOM_OPENAI_PROVIDER:
         for suffix in ("base_url", "model_name"):
             field = f"{provider}_{suffix}"
             if not _has_configured_value(_plain_config_value(text, field)):

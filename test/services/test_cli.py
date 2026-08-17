@@ -508,6 +508,59 @@ class TestCli(unittest.TestCase):
                 {b"relative-video", b"absolute-image"},
             )
 
+    def test_prepare_cli_files_expands_material_directory(self):
+        with (
+            tempfile.TemporaryDirectory() as source_dir,
+            tempfile.TemporaryDirectory() as managed_dir,
+        ):
+            stills_dir = Path(source_dir) / "stills"
+            stills_dir.mkdir()
+            (stills_dir / "02-cafe.png").write_bytes(b"cafe")
+            (stills_dir / "01-city.jpg").write_bytes(b"city")
+            (stills_dir / "notes.txt").write_bytes(b"ignore")
+            (stills_dir / ".hidden.png").write_bytes(b"hidden")
+            args = cli.parse_args(
+                [
+                    "--video-subject",
+                    "test",
+                    "--video-source",
+                    "local",
+                    "--video-materials",
+                    str(stills_dir),
+                ]
+            )
+            params = cli.build_video_params(args)
+            with patch("app.utils.utils.storage_dir", return_value=managed_dir):
+                cli.prepare_cli_files(params, stop_at="video")
+
+            prepared_names = [Path(item.url).name for item in params.video_materials]
+            prepared_bytes = {
+                Path(item.url).read_bytes() for item in params.video_materials
+            }
+            self.assertEqual(len(prepared_names), 2)
+            self.assertTrue(
+                all(Path(item.url).parent == Path(managed_dir) for item in params.video_materials)
+            )
+            self.assertEqual(prepared_bytes, {b"city", b"cafe"})
+
+    def test_prepare_cli_files_rejects_empty_material_directory(self):
+        with tempfile.TemporaryDirectory() as source_dir:
+            empty_dir = Path(source_dir) / "empty"
+            empty_dir.mkdir()
+            args = cli.parse_args(
+                [
+                    "--video-subject",
+                    "test",
+                    "--video-source",
+                    "local",
+                    "--video-materials",
+                    str(empty_dir),
+                ]
+            )
+            params = cli.build_video_params(args)
+            with self.assertRaisesRegex(ValueError, "no supported image or video files"):
+                cli.prepare_cli_files(params, stop_at="video")
+
     def test_prepare_cli_files_rejects_missing_material_before_task_start(self):
         args = cli.parse_args(
             [
