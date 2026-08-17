@@ -385,6 +385,88 @@ class TestMptAgentSkill(unittest.TestCase):
             )
         )
 
+    def test_cli_option_value_reads_flag_and_equals_forms(self):
+        self.assertEqual(
+            mpt_agent.cli_option_value(
+                ["--video-script", "完整文案"], "--video-script"
+            ),
+            "完整文案",
+        )
+        self.assertEqual(
+            mpt_agent.cli_option_value(
+                ["--video-script=完整文案"], "--video-script"
+            ),
+            "完整文案",
+        )
+        self.assertEqual(
+            mpt_agent.cli_option_value(["--video-source", "local"], "--video-script"),
+            "",
+        )
+
+    def test_prepared_script_and_local_stills_skip_all_api_keys(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "config.toml"
+            config_path.write_text(MINIMAL_CONFIG, encoding="utf-8")
+
+            _, missing = mpt_agent.missing_config(
+                config_path,
+                [
+                    "--video-script",
+                    "天还没完全亮，城市已经开始呼吸。",
+                    "--video-source",
+                    "local",
+                    "--video-materials",
+                    "/tmp/stills",
+                ],
+            )
+
+            self.assertEqual(missing, [])
+
+    def test_prepared_script_still_requires_pexels_for_default_source(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "config.toml"
+            config_path.write_text(MINIMAL_CONFIG, encoding="utf-8")
+
+            _, missing = mpt_agent.missing_config(
+                config_path,
+                ["--video-script", "自定义文案"],
+            )
+
+            self.assertEqual(missing, ["pexels_api_keys"])
+
+    def test_empty_script_flag_does_not_skip_llm_key(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / "config.toml"
+            config_path.write_text(MINIMAL_CONFIG, encoding="utf-8")
+
+            _, missing = mpt_agent.missing_config(
+                config_path,
+                ["--video-script", "  ", "--video-source", "local"],
+            )
+
+            self.assertEqual(missing, ["moonshot_api_key"])
+
+    def test_detect_project_root_prefers_helper_checkout(self):
+        root = mpt_agent.detect_project_root(SKILL_SCRIPT)
+        self.assertTrue((root / "cli.py").is_file())
+        self.assertTrue((root / "config.example.toml").is_file())
+
+    def test_detect_project_root_falls_back_when_helper_is_standalone(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            helper = Path(temp_dir) / "mpt_agent.py"
+            helper.write_text("", encoding="utf-8")
+            self.assertEqual(
+                mpt_agent.detect_project_root(helper),
+                mpt_agent.DEFAULT_ROOT,
+            )
+
+    def test_skill_documents_linux_and_keyless_stills(self):
+        text = SKILL_DOCUMENT.read_text(encoding="utf-8")
+        self.assertIn("Linux", text)
+        self.assertIn("--video-source local", text)
+        self.assertIn("--video-script", text)
+        self.assertNotIn("Support macOS and Windows only.", text)
+
 
 if __name__ == "__main__":
     unittest.main()
