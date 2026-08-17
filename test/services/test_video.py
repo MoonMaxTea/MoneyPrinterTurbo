@@ -360,6 +360,12 @@ class TestVideoService(unittest.TestCase):
 
         self.assertEqual(materials, [])
 
+    def test_cover_image_to_size_fills_portrait_frame(self):
+        image = vd.Image.new("RGB", (1024, 1536), (20, 40, 80))
+        covered = vd._cover_image_to_size(image, 1080, 1920)
+
+        self.assertEqual(covered.size, (1080, 1920))
+
     def test_get_bgm_file_accepts_song_directory_filename(self):
         """
         BGM 列表接口现在只暴露文件名；生成视频时应能把文件名安全解析回

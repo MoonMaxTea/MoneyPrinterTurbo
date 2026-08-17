@@ -408,6 +408,26 @@ def _sanitize_image_file(image_path: str) -> str:
     return sanitized_path
 
 
+def _cover_image_to_size(
+    image: Image.Image, target_width: int, target_height: int
+) -> Image.Image:
+    """
+    将静帧按目标画幅居中裁切后缩放，避免 2:3 生图在 9:16 成片里出现黑边。
+    """
+    source = image.convert("RGB")
+    target_ratio = target_width / target_height
+    source_ratio = source.width / source.height
+    if source_ratio > target_ratio:
+        crop_width = max(1, int(round(source.height * target_ratio)))
+        left = max(0, (source.width - crop_width) // 2)
+        source = source.crop((left, 0, left + crop_width, source.height))
+    elif source_ratio < target_ratio:
+        crop_height = max(1, int(round(source.width / target_ratio)))
+        top = max(0, (source.height - crop_height) // 2)
+        source = source.crop((0, top, source.width, top + crop_height))
+    return source.resize((target_width, target_height), Image.Resampling.LANCZOS)
+
+
 def _open_image_clip_with_fallback(image_path: str):
     # 优先直接打开原始图片；如果因为损坏元数据失败，再尝试生成无元数据副本。
     try:
@@ -1267,10 +1287,20 @@ def generate_video(
         return bgm_mix_succeeded
 
 
-def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
+def preprocess_video(
+    materials: List[MaterialInfo],
+    clip_duration=4,
+    video_aspect: VideoAspect | str | None = None,
+):
     # WebUI 在某些二次生成场景下可能传入空素材列表，这里直接返回空结果，避免抛出 NoneType 异常。
     if not materials:
         return []
+
+    if isinstance(video_aspect, VideoAspect):
+        aspect = video_aspect
+    else:
+        aspect = VideoAspect(video_aspect or VideoAspect.portrait)
+    target_width, target_height = aspect.to_resolution()
 
     # 仅返回通过预处理校验的素材，避免低分辨率图片继续进入后续的视频合成流程。
     valid_materials = []
@@ -1331,9 +1361,16 @@ def preprocess_video(materials: List[MaterialInfo], clip_duration=4):
                 logger.info(f"processing image: {material_source_path}")
                 # 探测尺寸时已经打开过一次素材，这里先释放探测句柄，再重新创建用于导出的图片 clip。
                 close_clip(clip)
+                image_root, _ = os.path.splitext(material_source_path)
+                covered_path = f"{image_root}.covered.png"
+                with Image.open(material_source_path) as image:
+                    covered = _cover_image_to_size(
+                        image, target_width, target_height
+                    )
+                    covered.save(covered_path)
                 # Create an image clip and set its duration to 3 seconds
                 clip = (
-                    ImageClip(material_source_path)
+                    ImageClip(covered_path)
                     .with_duration(clip_duration)
                     .with_position("center")
                 )
